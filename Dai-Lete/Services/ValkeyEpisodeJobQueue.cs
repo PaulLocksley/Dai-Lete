@@ -81,7 +81,7 @@ public class ValkeyEpisodeJobQueue : IEpisodeJobQueue
                 !values.TryGetValue("episodeUrl", out var episodeUrl) ||
                 !values.TryGetValue("episodeGuid", out var episodeGuid))
             {
-                _logger.LogWarning("Skipping malformed episode job {JobId}", entry.Id);
+                _logger.LogError("Skipping malformed episode job {JobId}", entry.Id);
                 await AckAsync(entry.Id.ToString());
                 continue;
             }

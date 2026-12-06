@@ -34,9 +34,9 @@ public class RedirectCache
                 cachedHtml = await client.GetStringAsync(record.OriginalLink);
                 _logger.LogInformation("RedirectCache: Successfully fetched content from URL: {Url}", record.OriginalLink);
             }
-            catch (ArgumentException ex)
+            catch (KeyNotFoundException ex)
             {
-                _logger.LogWarning("RedirectCache: ArgumentException caught - {Message}", ex.Message);
+                _logger.LogInformation("RedirectCache: {Message}", ex.Message);
                 return "<html><body><h1>Redirect not found</h1></body></html>";
             }
             catch (Exception ex)

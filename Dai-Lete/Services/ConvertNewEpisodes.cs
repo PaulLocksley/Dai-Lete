@@ -168,8 +168,15 @@ public class ConvertNewEpisodes : IHostedService, IDisposable
         }
         catch (Exception ex)
         {
-            await FeedCache.UpdatePodcastCache(podcast.Id);
             _logger.LogError(ex, "Failed to process episode {EpisodeGuid} from {DownloadLink}", episodeGuid, downloadLink);
+            try
+            {
+                await FeedCache.UpdatePodcastCache(podcast.Id);
+            }
+            catch (Exception cacheEx)
+            {
+                _logger.LogError(cacheEx, "Failed to refresh feed cache for podcast {PodcastId} after episode failure", podcast.Id);
+            }
             throw;
         }
     }

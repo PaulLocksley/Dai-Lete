@@ -66,7 +66,7 @@ public class PodcastServicesTests
     }
 
     [Fact]
-    public async Task ProcessDownloadedEpisodeAsync_WithNonExistentAudioFile_ShouldReturnMinusOne()
+    public async Task ProcessDownloadedEpisodeAsync_WithNonExistentAudioFile_ShouldThrowFileNotFound()
     {
         var httpClient = new HttpClient();
         var service = new PodcastServices(
@@ -79,9 +79,8 @@ public class PodcastServicesTests
         var podcastId = Guid.NewGuid();
         var episodeId = "test-episode";
 
-        var result = await service.ProcessDownloadedEpisodeAsync(podcastId, episodeId);
-
-        Assert.Equal(-1, result.FileSize);
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            service.ProcessDownloadedEpisodeAsync(podcastId, episodeId));
     }
 
     [Fact]

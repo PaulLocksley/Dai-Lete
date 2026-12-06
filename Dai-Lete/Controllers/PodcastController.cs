@@ -265,6 +265,16 @@ public class PodcastController : Controller
                 return NotFound($"Podcast feed not found for ID: {id}");
             }
 
+            // Podcast apps poll constantly; let them revalidate with a 304 instead of re-downloading the feed.
+            var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(feedXml)), 0, 16)}\"";
+            Response.Headers.ETag = etag;
+            Response.Headers.CacheControl = "public, max-age=300";
+            var ifNoneMatch = Request.GetTypedHeaders().IfNoneMatch;
+            if (ifNoneMatch.Any(t => t.Tag == "*" || t.Tag.Equals(etag, StringComparison.Ordinal)))
+            {
+                return StatusCode(StatusCodes.Status304NotModified);
+            }
+
             _logger.LogDebug("Serving podcast feed for {PodcastId}", id);
             return Content(feedXml, "application/xml");
         }

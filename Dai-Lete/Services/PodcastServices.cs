@@ -103,21 +103,23 @@ public class PodcastServices
         }
     }
 
+    // Episodes can be hundreds of MB; HttpClient's default 100s timeout surfaces as TaskCanceledException.
+    private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(20);
+
     public async Task DownloadEpisodeAsync(Podcast podcast, string episodeUrl, string episodeGuid)
     {
         if (podcast is null) throw new ArgumentNullException(nameof(podcast));
         if (string.IsNullOrWhiteSpace(episodeUrl)) throw new ArgumentException("Episode URL cannot be null or empty", nameof(episodeUrl));
         if (string.IsNullOrWhiteSpace(episodeGuid)) throw new ArgumentException("Episode GUID cannot be null or empty", nameof(episodeGuid));
 
+        var remoteHttpClient = new HttpClient(new HttpClientHandler
+        {
+            Proxy = new WebProxy($"socks5://{_configManager.GetProxyAddress()}")
+        }, disposeHandler: true) { Timeout = DownloadTimeout };
+        var localHttpClient = new HttpClient { Timeout = DownloadTimeout };
+
         try
         {
-            var remoteHttpClientHandler = new HttpClientHandler
-            {
-                Proxy = new WebProxy($"socks5://{_configManager.GetProxyAddress()}")
-            };
-            var remoteHttpClient = new HttpClient(remoteHttpClientHandler);
-            var localHttpClient = new HttpClient();
-
             localHttpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:15.0) Gecko/20100101 Firefox/15.0.1");
             localHttpClient.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.9");
             localHttpClient.DefaultRequestHeaders.Add("Referer", "https://podcasts.apple.com/");
@@ -133,52 +135,25 @@ public class PodcastServices
             var destinationLocal = Path.Combine(workingDirectory, $"{episodeGuid}.local");
             var destinationRemote = Path.Combine(workingDirectory, $"{episodeGuid}.remote");
 
-            _logger.LogInformation("Starting dual download for episode {EpisodeGuid} from {EpisodeUrl}", episodeGuid, episodeUrl);
-
-            var d1 = localHttpClient.GetByteArrayAsync(episodeUrl).ContinueWith(task =>
-            {
-                _logger.LogInformation("local download started");
-                if (task.IsFaulted)
-                {
-                    _logger.LogError(task.Exception, "Local download failed");
-                    throw task.Exception ?? new Exception("Local download failed");
-                }
-                File.WriteAllBytes(destinationLocal, task.Result);
-            });
-
-            await d1;
+            _logger.LogInformation("Downloading local copy of {EpisodeGuid} from {EpisodeUrl}", episodeGuid, episodeUrl);
+            await File.WriteAllBytesAsync(destinationLocal, await localHttpClient.GetByteArrayAsync(episodeUrl));
 
             _logger.LogInformation("Local download completed, waiting 45 seconds before remote download to increase ad differentiation");
             await Task.Delay(TimeSpan.FromSeconds(45));
 
-            var d2 = remoteHttpClient.GetByteArrayAsync(episodeUrl).ContinueWith(task =>
-            {
-                _logger.LogInformation("remote download started");
-                if (task.IsFaulted)
-                {
-                    _logger.LogError("remote download failed: {AggregateException}", task.Exception);
-                    throw task.Exception ?? new Exception("Remote download failed");
-                }
-                File.WriteAllBytes(destinationRemote, task.Result);
-            });
-
-            await d2;
-
-            if (d1.Status != TaskStatus.RanToCompletion || d2.Status != TaskStatus.RanToCompletion)
-            {
-                throw new Exception($"{d1.Exception} \n {d2.Exception}");
-            }
+            _logger.LogInformation("Downloading remote copy of {EpisodeGuid}", episodeGuid);
+            await File.WriteAllBytesAsync(destinationRemote, await remoteHttpClient.GetByteArrayAsync(episodeUrl));
 
             _logger.LogInformation("Successfully downloaded episode {EpisodeGuid} via both local and remote connections", episodeGuid);
-
+        }
+        catch (TaskCanceledException ex)
+        {
+            throw new TimeoutException($"Download of episode {episodeGuid} timed out after {DownloadTimeout}", ex);
+        }
+        finally
+        {
             localHttpClient.Dispose();
             remoteHttpClient.Dispose();
-            remoteHttpClientHandler.Dispose();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to download episode {EpisodeGuid} from {EpisodeUrl}", episodeGuid, episodeUrl);
-            throw;
         }
     }
 
@@ -195,8 +170,7 @@ public class PodcastServices
             var originalFilePath = Path.Combine(workingDirectory, $"{episodeId}.local");
             if (!File.Exists(originalFilePath))
             {
-                _logger.LogWarning("Original audio file not found for episode {EpisodeId}: {FilePath}", episodeId, originalFilePath);
-                return new ProcessedEpisodeResult(-1);
+                throw new FileNotFoundException($"Original audio file not found: {originalFilePath}");
             }
 
             _logger.LogInformation("Starting to process {EpisodeId}", episodeId);
@@ -229,7 +203,7 @@ public class PodcastServices
 
             if (FileUtilities.GetMd5Sum(preLocal) == FileUtilities.GetMd5Sum(preRemote))
             {
-                _logger.LogWarning("Episodes are identical {EpisodeId} - 100% complete: No processing needed", episodeId);
+                _logger.LogInformation("Episodes are identical {EpisodeId} - 100% complete: No processing needed", episodeId);
                 File.Move(preLocal, finalFile);
                 File.Delete(preRemote);
                 return new ProcessedEpisodeResult((int)new FileInfo(finalFile).Length, originalDuration, originalDuration);
@@ -357,13 +331,21 @@ public class PodcastServices
 
             if (timeSaved > TimeSpan.FromSeconds(originalDuration.TotalSeconds * 0.3))
             {
-                _logger.LogWarning("Less than 70% of the original file remains, something went wrong :(");
-                File.Move(preLocal, finalFile, overwrite: true);
+                _logger.LogError("Less than 70% of episode {EpisodeId} remains after processing ({TimeSaved} removed of {OriginalDuration}), serving original",
+                    episodeId, timeSaved, originalDuration);
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
-                    File.Copy(preLocal, $"{preLocal}-failed-local");
-                    File.Copy(preRemote, $"{preRemote}-failed-remote");
+                    try
+                    {
+                        File.Copy(preLocal, $"{preLocal}-failed-local", overwrite: true);
+                        File.Copy(preRemote, $"{preRemote}-failed-remote", overwrite: true);
+                    }
+                    catch (Exception copyEx)
+                    {
+                        _logger.LogWarning(copyEx, "Could not save diagnostic copies for episode {EpisodeId}", episodeId);
+                    }
                 }
+                File.Move(preLocal, finalFile, overwrite: true);
                 timeSaved = TimeSpan.Zero;
                 processedDuration = await GetAudioDurationAsync(finalFile);
             }
